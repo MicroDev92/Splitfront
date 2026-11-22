@@ -1,0 +1,392 @@
+// DOM side of the game: top bar, side panel and the full-stage overlays.
+import { CARDS, CARD_ORDER, LEVEL_DMG, MAX_LEVEL, towerRange, upgradeCost, type CardId } from '../config/cards';
+import { ATTACKER_INCOME, DEFENDER_INCOME, START_LIVES, WAVES_PER_HALF } from '../config/rules';
+import type { Match, Player } from '../sim/match';
+import { creatureGlyph, towerGlyph } from './glyphs';
+import { ui } from './state';
+
+const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
+
+function speedLabel(s: number) {
+  return s < 75 ? 'slow' : s < 100 ? 'medium' : 'fast';
+}
+
+function towerStats(id: CardId, level = 1): string {
+  const t = CARDS[id].tower;
+  if (t.aura) return `+${Math.round(t.aura.dmgBonus[level - 1] * 100)}% damage to towers within ${Math.round(towerRange(id, level))}`;
+  const dmg = Math.round(t.damage * LEVEL_DMG[level - 1]);
+  const tags = [t.hitsAir ? 'hits air' : 'ground only'];
+  if (t.pierce) tags.push('ignores armor');
+  if (t.splash) tags.push('splash');
+  if (t.slow) tags.push('slows');
+  if (t.airMult) tags.push(`x${t.airMult} vs air`);
+  return `${dmg} dmg, ${t.rate}/s, range ${Math.round(towerRange(id, level))}. ${cap(tags.join(', '))}.`;
+}
+
+function creatureStats(id: CardId): string {
+  const c = CARDS[id].creature;
+  const tags: string[] = [];
+  if (c.flying) tags.push('flying');
+  if (c.armor) tags.push(`armor ${c.armor}`);
+  if (c.heal) tags.push('heals others');
+  if (c.split) tags.push(`splits into ${c.split.count}`);
+  if (c.shieldHits) tags.push(`shield ${c.shieldHits} hits`);
+  tags.push(`${c.lives} ${c.lives === 1 ? 'life' : 'lives'} each`);
+  return `${c.count} x ${c.hp} hp, ${speedLabel(c.speed)}. ${cap(tags.join(', '))}.`;
+}
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const esc = (s: string) => s.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]!));
+
+export class Hud {
+  private seen = -1;
+  private autoTimer = 0;
+
+  constructor(private m: Match) {
+    document.addEventListener('keydown', (e) => this.onKey(e));
+    document.addEventListener('click', (e) => this.onClick(e));
+    document.addEventListener('mouseover', (e) => this.onHover(e, true));
+    document.addEventListener('mouseout', (e) => this.onHover(e, false));
+  }
+
+  /** Called every animation frame by the scene. */
+  frame() {
+    const m = this.m;
+    if (m.version !== this.seen) {
+      this.seen = m.version;
+      this.render();
+    }
+    const timer = document.getElementById('timer');
+    if (timer && m.phase === 'plan') {
+      const s = Math.ceil(m.planTimer);
+      timer.textContent = `0:${String(s).padStart(2, '0')}`;
+      timer.classList.toggle('urgent', s <= 5);
+    }
+    const left = document.getElementById('left');
+    if (left && m.world) {
+      const w = m.world;
+      left.textContent = `${w.creatures.length + (w.schedule.length - w.nextSpawn)}`;
+      document.getElementById('kills')!.textContent = `${w.kills}`;
+      document.getElementById('leaked')!.textContent = `${w.leakedUnits}`;
+    }
+    // Bot-vs-bot watches itself.
+    if (m.mode === 'botbot' && (m.phase === 'waveSummary' || m.phase === 'halfSummary')) {
+      this.autoTimer += 1 / 60;
+      if (this.autoTimer > 2) { this.autoTimer = 0; m.continueFromSummary(); }
+    }
+  }
+
+  private render() {
+    this.renderTopbar();
+    this.renderPanel();
+    this.renderOverlay();
+  }
+
+  // ---- top bar ----------------------------------------------------------
+
+  private renderTopbar() {
+    const m = this.m;
+    const bar = $('#topbar');
+    if (m.phase === 'menu') { bar.innerHTML = '<span class="brand">Splitfront</span>'; return; }
+    const def = m.owner('defender'), atk = m.owner('attacker');
+    const timer = m.phase === 'plan' && m.humanPlanning ? '<span class="chip timer" id="timer"></span>' : '';
+    bar.innerHTML = `
+      <span class="brand">Splitfront</span>
+      <span class="chip">Half ${m.half + 1} of 2</span>
+      <span class="chip">Wave ${m.wave} of ${WAVES_PER_HALF}</span>
+      <span class="chip">Defending: <b>${esc(def.name)}</b></span>
+      <span class="chip">Attacking: <b>${esc(atk.name)}</b></span>
+      <span class="chip ${m.lives <= 5 ? 'warn' : ''}">Lives <b>${m.lives}</b> of ${START_LIVES}</span>
+      <span class="spacer"></span>
+      ${timer}`;
+  }
+
+  // ---- side panel -------------------------------------------------------
+
+  private renderPanel() {
+    const m = this.m;
+    const p = $('#panel');
+    if (m.phase === 'plan' && m.humanPlanning) {
+      p.innerHTML = m.planRole === 'defender' ? this.defenderPanel() : this.attackerPanel();
+    } else if (m.phase === 'wave' || m.phase === 'waveSummary') {
+      p.innerHTML = this.wavePanel();
+    } else if (m.phase === 'menu') {
+      p.innerHTML = this.cardsReference();
+    } else {
+      p.innerHTML = '';
+    }
+  }
+
+  private cardHtml(id: CardId, side: 'tower' | 'creature' | 'both', action: string, enabled: boolean, key: number): string {
+    const c = CARDS[id];
+    const t = c.tower, cr = c.creature;
+    const towerHalf = `
+      <div class="half ${side !== 'creature' ? 'active' : 'other'}">
+        ${towerGlyph(id)}
+        <div class="half-body">
+          <div class="half-head"><span class="half-name">${t.name}</span><span class="cost">${t.cost}g</span></div>
+          ${side !== 'creature' ? `<div class="stats">${towerStats(id)}</div><div class="blurb">${t.blurb}</div>` : '<div class="stats">Tower side</div>'}
+        </div>
+      </div>`;
+    const creatureHalf = `
+      <div class="half ${side !== 'tower' ? 'active' : 'other'}">
+        ${creatureGlyph(id)}
+        <div class="half-body">
+          <div class="half-head"><span class="half-name">${cr.name}</span><span class="cost">${cr.cost}g</span></div>
+          ${side !== 'tower' ? `<div class="stats">${creatureStats(id)}</div><div class="blurb">${cr.blurb}</div>` : '<div class="stats">Creature side</div>'}
+        </div>
+      </div>`;
+    return `
+      <button class="card" data-action="${action}" data-card="${id}" ${enabled ? '' : 'disabled'}
+        aria-label="${side === 'creature' ? cr.name : t.name}, ${side === 'creature' ? cr.cost : t.cost} gold">
+        <span class="card-top"><span class="card-name">${c.name}</span><kbd>${key}</kbd></span>
+        ${side === 'creature' ? creatureHalf + towerHalf : towerHalf + creatureHalf}
+      </button>`;
+  }
+
+  private defenderPanel(): string {
+    const m = this.m;
+    const spot = ui.selectedSpot;
+    const tower = spot !== null ? m.towers[spot] : null;
+    let body = '';
+    if (spot === null) {
+      body = `<p class="hint">Click a spot on the map, then pick a tower for it.</p>`
+        + CARD_ORDER.map((id, i) => this.cardHtml(id, 'tower', 'build', false, i + 1)).join('');
+    } else if (!tower) {
+      body = `<p class="hint">Spot ${spot + 1} selected. Pick a tower. Hover a card to preview its range.</p>`
+        + CARD_ORDER.map((id, i) => this.cardHtml(id, 'tower', 'build', m.canBuild(spot, id), i + 1)).join('');
+    } else {
+      const c = CARDS[tower.cardId];
+      const up = upgradeCost(tower.cardId, tower.level);
+      body = `
+        <div class="tower-box">
+          <div class="half active">${towerGlyph(tower.cardId)}
+            <div class="half-body">
+              <div class="half-head"><span class="half-name">${c.tower.name}</span><span class="dim">Level ${tower.level} of ${MAX_LEVEL}</span></div>
+              <div class="stats">${towerStats(tower.cardId, tower.level)}</div>
+              ${tower.level < MAX_LEVEL ? `<div class="stats dim">Next level: ${towerStats(tower.cardId, tower.level + 1)}</div>` : ''}
+            </div>
+          </div>
+          <div class="row">
+            <button class="btn-primary" data-action="upgrade" ${m.canUpgrade(spot) ? '' : 'disabled'}>
+              ${up === null ? 'Max level' : `Upgrade for ${up}g`} <kbd>U</kbd></button>
+            <button class="btn-plain" data-action="sell">Sell for ${m.sellValue(spot)}g</button>
+          </div>
+        </div>
+        <p class="hint">Press Esc or click empty ground to pick another spot.</p>`;
+    }
+    return `
+      <div class="panel-head">
+        <h2>${esc(m.owner('defender').name)}, build your defense</h2>
+        <div class="gold">Gold <b>${m.defGold}</b></div>
+      </div>
+      ${body}
+      <button class="btn-primary wide" data-action="done">Done <kbd>Enter</kbd></button>`;
+  }
+
+  private attackerPanel(): string {
+    const m = this.m;
+    const queue = m.queue.length === 0
+      ? `<p class="empty">No packs yet. Click a creature card to add it to the wave.</p>`
+      : `<ol class="queue">${m.queue.map((id, i) => `
+          <li>${creatureGlyph(id)}<span class="q-name">${CARDS[id].creature.name}</span>
+            <span class="q-actions">
+              <button class="icon" data-action="up" data-index="${i}" aria-label="Move up" ${i === 0 ? 'disabled' : ''}>&#9650;</button>
+              <button class="icon" data-action="down" data-index="${i}" aria-label="Move down" ${i === m.queue.length - 1 ? 'disabled' : ''}>&#9660;</button>
+              <button class="icon" data-action="remove" data-index="${i}" aria-label="Remove">&#10005;</button>
+            </span></li>`).join('')}</ol>`;
+    return `
+      <div class="panel-head">
+        <h2>${esc(m.owner('attacker').name)}, plan your wave</h2>
+        <div class="gold">Gold <b>${m.atkGold}</b></div>
+      </div>
+      <h3>Wave order <span class="dim">(first in the list spawns first)</span></h3>
+      ${queue}
+      <p class="hint">The map shows towers as they stood when this round began. <b>?</b> means something was built there this round.</p>
+      ${CARD_ORDER.map((id, i) => this.cardHtml(id, 'creature', 'add', m.canAddPack(id), i + 1)).join('')}
+      <button class="btn-primary wide" data-action="done">Send wave <kbd>Enter</kbd></button>`;
+  }
+
+  private wavePanel(): string {
+    const m = this.m;
+    const w = m.world;
+    const speeds = [1, 2, 3].map((s) =>
+      `<button class="seg ${m.speed === s ? 'on' : ''}" data-action="speed" data-speed="${s}" aria-pressed="${m.speed === s}">${s}x</button>`).join('');
+    const packs = m.lastPacks.length === 0
+      ? '<p class="empty">The attacker sent nothing this wave.</p>'
+      : `<ol class="queue readonly">${m.lastPacks.map((id) => `<li>${creatureGlyph(id)}<span class="q-name">${CARDS[id].creature.name}</span><span class="dim">${CARDS[id].creature.count}x</span></li>`).join('')}</ol>`;
+    return `
+      <div class="panel-head"><h2>Wave ${m.wave} ${m.phase === 'wave' ? 'running' : 'done'}</h2></div>
+      <div class="statgrid">
+        <div><span class="dim">Creatures left</span><b id="left">0</b></div>
+        <div><span class="dim">Kills</span><b id="kills">${w?.kills ?? 0}</b></div>
+        <div><span class="dim">Reached the gate</span><b id="leaked">${w?.leakedUnits ?? 0}</b></div>
+        <div><span class="dim">Lives</span><b>${m.lives}</b></div>
+      </div>
+      <h3>Speed</h3><div class="segs" role="group" aria-label="Wave speed">${speeds}</div>
+      <h3>What the attacker sent</h3>${packs}`;
+  }
+
+  private cardsReference(): string {
+    return `<div class="panel-head"><h2>The six cards</h2></div>
+      <p class="hint">Each card has a tower half and a creature half. Defenders use the tower, attackers use the creature.</p>
+      ${CARD_ORDER.map((id, i) => this.cardHtml(id, 'both', 'none', true, i + 1).replace('<button', '<div').replace('</button>', '</div>').replace(/<kbd>\d<\/kbd>/, '')).join('')}`;
+  }
+
+  // ---- overlays ---------------------------------------------------------
+
+  private renderOverlay() {
+    const m = this.m;
+    const o = $('#overlay');
+    let html = '';
+    let solid = false;
+    switch (m.phase) {
+      case 'menu': html = this.menuHtml(); solid = true; break;
+      case 'handoff': html = this.handoffHtml(); solid = true; break;
+      case 'waveSummary': html = this.waveSummaryHtml(); break;
+      case 'halfSummary': html = this.halfSummaryHtml(); solid = true; break;
+      case 'matchOver': html = this.matchOverHtml(); solid = true; break;
+    }
+    o.hidden = html === '';
+    o.classList.toggle('solid', solid);
+    o.innerHTML = html ? `<div class="dialog" role="dialog" aria-modal="true">${html}</div>` : '';
+    const focus = o.querySelector<HTMLButtonElement>('.btn-primary');
+    if (focus) focus.focus();
+  }
+
+  private menuHtml(): string {
+    return `
+      <h1>Splitfront</h1>
+      <p class="lede">Tower defense where a person designs the waves you have to survive.</p>
+      <ul class="rules">
+        <li>Each round, the defender has 30 seconds to build and upgrade towers on fixed spots.</li>
+        <li>Then the attacker has 30 seconds to buy creature packs and put them in order, without seeing this round's new towers.</li>
+        <li>The wave runs. Kills pay the defender, creatures reaching the gate pay the attacker.</li>
+        <li>After ${WAVES_PER_HALF} waves you swap roles. Whoever lost fewer lives while defending wins.</li>
+      </ul>
+      <div class="row">
+        <button class="btn-primary" data-action="start-hotseat">Two players, one screen</button>
+        <button class="btn-plain" data-action="start-bot">Play against a bot</button>
+      </div>`;
+  }
+
+  private handoffHtml(): string {
+    const m = this.m;
+    const role = m.planRole;
+    const p = m.owner(role), other = m.owner(role === 'defender' ? 'attacker' : 'defender');
+    return `
+      <p class="eyebrow">Wave ${m.wave} of ${WAVES_PER_HALF}, half ${m.half + 1}</p>
+      <h1>Pass to ${esc(p.name)}</h1>
+      <p class="lede">${esc(p.name)} ${role === 'defender' ? 'builds the defense' : 'plans the wave'} this round. ${esc(other.name)}, look away.</p>
+      <button class="btn-primary" data-action="handoff">I'm ${esc(p.name)}, start my 30 seconds <kbd>Enter</kbd></button>`;
+  }
+
+  private waveSummaryHtml(): string {
+    const m = this.m;
+    const s = m.summary!;
+    const last = m.lives <= 0 || m.wave >= WAVES_PER_HALF;
+    const nextDef = DEFENDER_INCOME[m.wave] ?? 0, nextAtk = ATTACKER_INCOME[m.wave] ?? 0;
+    return `
+      <h2>Wave ${s.wave} done</h2>
+      <div class="statgrid">
+        <div><span class="dim">Lives lost</span><b class="${s.livesLost ? 'bad' : ''}">${s.livesLost}</b></div>
+        <div><span class="dim">Killed</span><b>${s.kills} of ${s.totalUnits}</b></div>
+        <div><span class="dim">${esc(m.owner('defender').name)} earned</span><b>${s.bounty}g</b></div>
+        <div><span class="dim">${esc(m.owner('attacker').name)} earned</span><b>${s.leakGold}g</b></div>
+      </div>
+      ${m.lives <= 0 ? `<p class="lede bad">The defense fell. This half is over.</p>` : ''}
+      ${!last ? `<p class="dim small">Next round income: defender +${nextDef}g, attacker +${nextAtk}g.</p>` : ''}
+      <button class="btn-primary" data-action="continue">${last ? 'Finish the half' : 'Next round'} <kbd>Enter</kbd></button>`;
+  }
+
+  private halfSummaryHtml(): string {
+    const m = this.m;
+    const def = m.owner('defender');
+    const swap = m.half === 0
+      ? `<p class="lede">Now swap. ${esc(def.name)} attacks and ${esc(m.owner('attacker').name)} defends.</p>`
+      : '';
+    return `
+      <p class="eyebrow">Half ${m.half + 1} of 2</p>
+      <h1>${esc(def.name)} lost ${def.livesLost} ${def.livesLost === 1 ? 'life' : 'lives'}</h1>
+      <p class="dim">Survived ${def.wavesSurvived} of ${WAVES_PER_HALF} waves.</p>
+      ${swap}
+      <button class="btn-primary" data-action="continue">${m.half === 0 ? 'Start half 2' : 'See the result'} <kbd>Enter</kbd></button>`;
+  }
+
+  private matchOverHtml(): string {
+    const m = this.m;
+    const w = m.winner();
+    const row = (p: Player) => `<tr><td>${esc(p.name)}</td><td>${p.livesLost}</td><td>${p.wavesSurvived} of ${WAVES_PER_HALF}</td></tr>`;
+    return `
+      <h1>${w === null ? 'Draw' : `${esc(m.players[w].name)} ${m.players[w].name === 'You' ? 'win' : 'wins'}`}</h1>
+      <table class="results">
+        <thead><tr><th>Defender</th><th>Lives lost</th><th>Waves survived</th></tr></thead>
+        <tbody>${row(m.players[0])}${row(m.players[1])}</tbody>
+      </table>
+      <div class="row">
+        <button class="btn-primary" data-action="again">Play again</button>
+        <button class="btn-plain" data-action="menu">Main menu</button>
+      </div>`;
+  }
+
+  // ---- input ------------------------------------------------------------
+
+  private onClick(e: MouseEvent) {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-action]');
+    if (!el || (el as HTMLButtonElement).disabled) return;
+    this.act(el.dataset.action!, el.dataset);
+  }
+
+  private onHover(e: MouseEvent, enter: boolean) {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-action="build"]');
+    if (!el) return;
+    const next = enter ? (el.dataset.card as CardId) : null;
+    if (ui.previewCard !== next) ui.previewCard = next;
+  }
+
+  private act(action: string, data: DOMStringMap) {
+    const m = this.m;
+    const idx = Number(data.index);
+    switch (action) {
+      case 'start-hotseat': ui.selectedSpot = null; m.start('hotseat'); break;
+      case 'start-bot': ui.selectedSpot = null; m.start('bot'); break;
+      case 'again': ui.selectedSpot = null; m.start(m.mode); break;
+      case 'menu': m.backToMenu(); break;
+      case 'handoff': m.confirmHandoff(); break;
+      case 'continue': ui.selectedSpot = null; m.continueFromSummary(); break;
+      case 'done': ui.selectedSpot = null; ui.previewCard = null; m.endPlan(); break;
+      case 'build': if (ui.selectedSpot !== null) m.build(ui.selectedSpot, data.card as CardId); break;
+      case 'upgrade': if (ui.selectedSpot !== null) m.upgrade(ui.selectedSpot); break;
+      case 'sell': if (ui.selectedSpot !== null) m.sell(ui.selectedSpot); break;
+      case 'add': m.addPack(data.card as CardId); break;
+      case 'remove': m.removePack(idx); break;
+      case 'up': m.movePack(idx, -1); break;
+      case 'down': m.movePack(idx, 1); break;
+      case 'speed': m.setSpeed(Number(data.speed)); break;
+    }
+  }
+
+  private onKey(e: KeyboardEvent) {
+    const m = this.m;
+    if (e.target instanceof HTMLInputElement) return;
+    if (e.key === 'Enter') {
+      // Let a focused button handle its own Enter.
+      if (document.activeElement instanceof HTMLButtonElement && document.activeElement.closest('#panel, #overlay')) return;
+      if (m.phase === 'handoff') m.confirmHandoff();
+      else if (m.phase === 'plan' && m.humanPlanning) this.act('done', {});
+      else if (m.phase === 'waveSummary' || m.phase === 'halfSummary') this.act('continue', {});
+      e.preventDefault();
+      return;
+    }
+    if (!(m.phase === 'plan' && m.humanPlanning)) return;
+    if (e.key === 'Escape') { ui.selectedSpot = null; m.touch(); return; }
+    const n = Number(e.key);
+    if (n >= 1 && n <= 6) {
+      const id = CARD_ORDER[n - 1];
+      if (m.planRole === 'attacker') m.addPack(id);
+      else if (ui.selectedSpot !== null) m.build(ui.selectedSpot, id);
+      return;
+    }
+    if ((e.key === 'u' || e.key === 'U') && m.planRole === 'defender' && ui.selectedSpot !== null) m.upgrade(ui.selectedSpot);
+  }
+}
