@@ -68,6 +68,8 @@ export class Hud {
       left.textContent = `${w.creatures.length + (w.schedule.length - w.nextSpawn)}`;
       document.getElementById('kills')!.textContent = `${w.kills}`;
       document.getElementById('leaked')!.textContent = `${w.leakedUnits}`;
+      const healed = document.getElementById('healed');
+      if (healed) healed.textContent = `${Math.round(w.healed)}`;
     }
     // Bot-vs-bot watches itself.
     if (m.mode === 'botbot' && (m.phase === 'waveSummary' || m.phase === 'halfSummary')) {
@@ -223,6 +225,7 @@ export class Hud {
         <div><span class="dim">Reached the gate</span><b id="leaked">${w?.leakedUnits ?? 0}</b></div>
         <div><span class="dim">Lives</span><b>${m.lives}</b></div>
       </div>
+      ${m.lastPacks.includes('grove') ? `<p class="hint">Healed so far: <b id="healed">0</b> hp</p>` : ''}
       <h3>Speed</h3><div class="segs" role="group" aria-label="Wave speed">${speeds}</div>
       <h3>What the attacker sent</h3>${packs}`;
   }
@@ -294,6 +297,7 @@ export class Hud {
         <div><span class="dim">${esc(m.owner('defender').name)} earned</span><b>${s.bounty}g</b></div>
         <div><span class="dim">${esc(m.owner('attacker').name)} earned</span><b>${s.leakGold}g</b></div>
       </div>
+      ${s.healed > 0 ? `<p class="dim small">Menders healed ${s.healed} hp.</p>` : ''}
       ${m.lives <= 0 ? `<p class="lede bad">The defense fell. This half is over.</p>` : ''}
       ${!last ? `<p class="dim small">Next round income: defender +${nextDef}g, attacker +${nextAtk}g.</p>` : ''}
       <button class="btn-primary" data-action="continue">${last ? 'Finish the half' : 'Next round'} <kbd>Enter</kbd></button>`;

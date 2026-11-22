@@ -18,6 +18,9 @@ All numbers live in `src/config/cards.ts` and `src/config/rules.ts`. Change them
 
 Unspent gold carries over, so saving for a big wave (or a big upgrade) is a real choice.
 
+Wave order matters: packs walk at their own speed, so fast packs pull ahead. A Mender
+only helps the pack queued right before it.
+
 ## Match
 
 - 6 waves per half, 20 lives for the defender.
@@ -40,7 +43,7 @@ Design rule: a card's tower is never the best answer to its own creature.
 | Hive | **Sniper**: big hits, ignores armor, hits air, targets the strongest | **Swarm**: pack of 6 fast, fragile units |
 | Ironhide | **Cannon**: splash damage, ground only | **Brute**: one slow unit with heavy armor |
 | Skyward | **Frost**: slows its target, ground only | **Flyer**: pack of 3, only air-capable towers can hit |
-| Grove | **Flak**: rapid fire, triple damage to air | **Mender**: pack of 2, heals creatures around it |
+| Grove | **Flak**: rapid fire, triple damage to air | **Mender**: pack of 2, keeps pace with the creatures just ahead of it in the wave and heals them (not other Menders) |
 | Fracture | **Bolt**: very rapid single-target fire, hits air | **Splitter**: pack of 2, each breaks into 3 minis |
 | Bastion | **Beacon**: no attack, boosts damage of nearby towers | **Bulwark**: a shield blocks its first 14 hits, whatever their size |
 
@@ -60,6 +63,14 @@ Armor subtracts from every hit, but a hit always does at least 25 % of its damag
 - Levels 1 to 3. Each level multiplies damage (1.0, 1.6, 2.3) and range (1.0, 1.08, 1.16).
 - Upgrade cost: level 2 = 0.8 x build cost, level 3 = 1.3 x build cost.
 - Selling refunds 60 % of what was spent. Only during the defender's plan.
+
+## Tuning
+
+Towers stay on the map from round to round but each wave is spent once, so the attacker's
+income has to grow much faster than the defender's. Numbers were tuned with bots that
+try their options in quick simulations (the attacker only sees intel, the defender only
+sees past waves). With those bots, a defender loses about 8 of 20 lives per half, and
+pressure rises toward the last waves.
 
 ## Out of scope for this prototype
 

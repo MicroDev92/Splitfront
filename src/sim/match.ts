@@ -29,6 +29,7 @@ export interface WaveSummary {
   totalUnits: number;
   bounty: number;
   leakGold: number;
+  healed: number;
   packs: CardId[];
 }
 
@@ -170,6 +171,7 @@ export class Match {
       totalUnits: w.totalUnits,
       bounty,
       leakGold,
+      healed: Math.round(w.healed),
       packs: this.lastPacks,
     };
     if (this.lives > 0) this.owner('defender').wavesSurvived++;

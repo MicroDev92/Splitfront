@@ -33,6 +33,8 @@ export interface Creature {
   lives: number;
   bounty: number;
   leakGold: number;
+  escort: number | null; // menders: id of the creature they are keeping pace with
+  healedAt: number; // last time this creature received healing (for drawing)
 }
 
 export interface WorldTower {
@@ -62,6 +64,8 @@ export interface World {
   leakGold: number;
   bountyGold: number;
   kills: number;
+  healed: number;
+  progress: number; // sum of how far (0..1) each killed creature got, used by bots
   spawned: number;
   totalUnits: number;
   nextId: number;
@@ -94,6 +98,8 @@ export function createWorld(towers: TowerState[], packs: CardId[], seed = 1): Wo
     leakGold: 0,
     bountyGold: 0,
     kills: 0,
+    healed: 0,
+    progress: 0,
     spawned: 0,
     totalUnits,
     nextId: 1,
@@ -125,6 +131,8 @@ function spawn(w: World, cardId: CardId, dist: number, mini: boolean): Creature 
     lives: mini && def.split ? def.split.lives : def.lives,
     bounty: mini ? MINI_BOUNTY : perUnitCost * BOUNTY_RATE,
     leakGold: mini ? MINI_LEAK : perUnitCost * LEAK_RATE,
+    escort: null,
+    healedAt: -1,
   };
   w.creatures.push(c);
   w.spawned++;
@@ -193,10 +201,28 @@ export function step(w: World, dt: number) {
   }
 
   // Move, then leak anything past the gate.
+  const curSpeed = (c: Creature) => c.speed * (w.time < c.slowUntil ? c.slowMult : 1);
+  const moves = w.creatures.map((c) => {
+    const heal = CARDS[c.cardId].creature.heal;
+    if (!heal || c.mini) return curSpeed(c);
+    // Menders escort: they keep pace with the nearest non-mender ahead of them.
+    let lead: Creature | null = null;
+    for (const o of w.creatures) {
+      if (o === c || o.dist <= c.dist || o.dist - c.dist > heal.escortRange) continue;
+      if (CARDS[o.cardId].creature.heal && !o.mini) continue;
+      if (!lead || o.dist < lead.dist) lead = o;
+    }
+    c.escort = lead?.id ?? null;
+    if (!lead) return curSpeed(c);
+    const slow = w.time < c.slowUntil ? c.slowMult : 1;
+    const leadSpeed = curSpeed(lead);
+    const gap = lead.dist - c.dist;
+    return gap > heal.radius * 0.4 ? Math.max(leadSpeed, c.speed * slow) + 25 : leadSpeed;
+  });
   const alive: Creature[] = [];
-  for (const c of w.creatures) {
-    const mult = w.time < c.slowUntil ? c.slowMult : 1;
-    c.dist += c.speed * mult * dt;
+  for (let i = 0; i < w.creatures.length; i++) {
+    const c = w.creatures[i];
+    c.dist += moves[i] * dt;
     if (c.dist >= PATH_LEN) {
       w.leakedLives += c.lives;
       w.leakedUnits++;
@@ -208,16 +234,20 @@ export function step(w: World, dt: number) {
   }
   w.creatures = alive;
 
-  // Menders heal everyone around them except themselves.
+  // Menders heal every non-mender around them.
   for (const h of w.creatures) {
     const heal = CARDS[h.cardId].creature.heal;
     if (!heal || h.mini || h.hp <= 0) continue;
     const hp = posAt(h.dist);
     for (const o of w.creatures) {
       if (o === h || o.hp <= 0 || o.hp >= o.maxHp) continue;
+      if (CARDS[o.cardId].creature.heal && !o.mini) continue;
       const op = posAt(o.dist);
       if (Math.hypot(op.x - hp.x, op.y - hp.y) <= heal.radius) {
+        const before = o.hp;
         o.hp = Math.min(o.maxHp, o.hp + heal.perSec * dt);
+        w.healed += o.hp - before;
+        o.healedAt = w.time;
       }
     }
   }
@@ -262,6 +292,7 @@ export function step(w: World, dt: number) {
     if (c.hp > 0) { survivors.push(c); continue; }
     w.kills++;
     w.bountyGold += c.bounty;
+    w.progress += c.dist / PATH_LEN;
     const p = posAt(c.dist);
     w.fx.push({ kind: 'death', x: p.x, y: p.y, cardId: c.cardId });
     const split = CARDS[c.cardId].creature.split;

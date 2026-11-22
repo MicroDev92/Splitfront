@@ -35,4 +35,6 @@ npm test
 BALANCE=1 npx vitest run tests/balance.test.ts
 ```
 
-The second runs 200 bot-vs-bot matches and prints average lives lost per wave.
+The second runs bot-vs-bot matches (`BALANCE_N`, default 30) and prints average lives lost
+per wave. `PROBE=1 npx vitest run tests/probe.test.ts` runs a few waves against every
+3-tower build.

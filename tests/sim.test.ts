@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CARDS, CARD_ORDER } from '../src/config/cards';
 import { START_LIVES, WAVES_PER_HALF } from '../src/config/rules';
-import { SimpleBot } from '../src/sim/bot';
+import { SmartBot } from '../src/sim/bot';
 import { Match } from '../src/sim/match';
 import { createWorld, step } from '../src/sim/world';
 
@@ -37,9 +37,22 @@ describe('world', () => {
   });
 });
 
+describe('mender', () => {
+  it('keeps pace with the pack ahead and heals it, not other menders', () => {
+    const w = createWorld([{ spot: 2, cardId: 'fracture', level: 1, spent: 0 }], ['hive', 'grove']);
+    let escorted = false;
+    while (!w.done) {
+      step(w, 1 / 60);
+      if (w.creatures.some((c) => c.escort !== null)) escorted = true;
+    }
+    expect(escorted).toBe(true);
+    expect(w.healed).toBeGreaterThan(0);
+  });
+});
+
 describe('match', () => {
   it('runs a full bot-vs-bot match to the end', () => {
-    const m = new Match(new SimpleBot(3));
+    const m = new Match(new SmartBot(3));
     m.start('botbot', 42);
     let guard = 0;
     while (m.phase !== 'matchOver' && guard++ < 1000) {

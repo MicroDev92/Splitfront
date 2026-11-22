@@ -28,7 +28,7 @@ export interface CreatureHalf {
   armor: number;
   flying: boolean;
   lives: number; // lives lost when one unit reaches the gate
-  heal?: { perSec: number; radius: number };
+  heal?: { perSec: number; radius: number; escortRange: number };
   split?: { count: number; hp: number; speed: number; lives: number };
   shieldHits?: number;
   blurb: string;
@@ -70,7 +70,7 @@ export const CARDS: Record<CardId, Card> = {
       blurb: 'Splash damage to every ground creature near the impact.',
     },
     creature: {
-      name: 'Brute', cost: 45, count: 1, hp: 420, speed: 65, armor: 8, flying: false, lives: 3,
+      name: 'Brute', cost: 40, count: 1, hp: 480, speed: 65, armor: 8, flying: false, lives: 3,
       blurb: 'One slow unit with heavy armor. Small hits barely scratch it.',
     },
   },
@@ -101,8 +101,8 @@ export const CARDS: Record<CardId, Card> = {
     },
     creature: {
       name: 'Mender', cost: 50, count: 2, hp: 130, speed: 85, armor: 0, flying: false, lives: 1,
-      heal: { perSec: 18, radius: 75 },
-      blurb: 'Two units that heal every creature around them.',
+      heal: { perSec: 22, radius: 90, escortRange: 160 },
+      blurb: 'Two healers. They keep pace with the creatures just ahead of them in the wave and heal them.',
     },
   },
   fracture: {
@@ -116,8 +116,8 @@ export const CARDS: Record<CardId, Card> = {
       blurb: 'Very fast single-target fire. Strips shields quickly.',
     },
     creature: {
-      name: 'Splitter', cost: 45, count: 2, hp: 170, speed: 90, armor: 0, flying: false, lives: 2,
-      split: { count: 3, hp: 45, speed: 110, lives: 1 },
+      name: 'Splitter', cost: 55, count: 2, hp: 150, speed: 90, armor: 0, flying: false, lives: 2,
+      split: { count: 3, hp: 35, speed: 110, lives: 1 },
       blurb: 'Two units. Each breaks into three fast minis when killed.',
     },
   },
@@ -147,7 +147,7 @@ export const UPGRADE_COST_MULT = [0.8, 1.3]; // to level 2, to level 3
 export const MAX_LEVEL = 3;
 export const SELL_REFUND = 0.6;
 export const ARMOR_MIN_DAMAGE = 0.25;
-export const BOUNTY_RATE = 0.35; // of per-unit cost, paid to the defender per kill
+export const BOUNTY_RATE = 0.3; // of per-unit cost, paid to the defender per kill
 export const LEAK_RATE = 0.5; // of per-unit cost, paid to the attacker per leak
 export const MINI_BOUNTY = 2;
 export const MINI_LEAK = 2;

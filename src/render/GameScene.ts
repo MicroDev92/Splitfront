@@ -201,10 +201,23 @@ export class GameScene extends Phaser.Scene {
     // Creatures.
     if (m.phase === 'wave' && m.world) {
       const list = [...m.world.creatures].sort((a, b) => Number(a.flying) - Number(b.flying));
+      // Mender tethers: a thin line to the creature it is escorting.
+      const byId = new Map(list.map((c) => [c.id, c]));
+      for (const c of list) {
+        const lead = c.escort !== null ? byId.get(c.escort) : undefined;
+        if (!lead) continue;
+        const a = this.screenPos(c), b = this.screenPos(lead);
+        g.lineStyle(1.5, CARDS.grove.color, 0.45).lineBetween(a.x, a.y, b.x, b.y);
+      }
       for (const c of list) this.drawCreature(g, c);
     }
 
     this.drawFx(dt);
+  }
+
+  private screenPos(c: Creature) {
+    const p = posAt(c.dist);
+    return { x: p.x - p.dy * c.lane, y: p.y + p.dx * c.lane - (c.flying ? 14 : 0) };
   }
 
   private drawCreature(g: Phaser.GameObjects.Graphics, c: Creature) {
@@ -262,6 +275,11 @@ export class GameScene extends Phaser.Scene {
         break;
     }
     if (slowed) g.lineStyle(2, 0xbfe8ff, 0.9).strokeCircle(x, y, size + 3);
+    // Green plus while being healed.
+    if (this.match.world!.time - c.healedAt < 0.15) {
+      const hx = x + size + 4, hy = y - size - 2;
+      g.fillStyle(CARDS.grove.color).fillRect(hx - 4, hy - 1.5, 8, 3).fillRect(hx - 1.5, hy - 4, 3, 8);
+    }
 
     if (c.hp < c.maxHp) {
       const w = Math.max(14, size * 2);

@@ -4,8 +4,8 @@ export const PLAN_SECONDS = 30;
 
 export const DEFENDER_START_GOLD = 170;
 // Income added at the start of each round, index = wave number - 1.
-export const DEFENDER_INCOME = [0, 60, 70, 80, 90, 100];
-export const ATTACKER_INCOME = [45, 70, 100, 130, 165, 200];
+export const DEFENDER_INCOME = [0, 55, 60, 65, 70, 75];
+export const ATTACKER_INCOME = [65, 95, 135, 190, 255, 330];
 
 export const SPAWN_GAP_IN_PACK = 0.35; // seconds between units of one pack
 export const SPAWN_GAP_BETWEEN_PACKS = 1.0;
