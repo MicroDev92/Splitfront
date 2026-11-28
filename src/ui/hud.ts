@@ -1,7 +1,9 @@
 // DOM side of the game: top bar, side panel and the full-stage overlays.
 import { CARDS, CARD_ORDER, LEVEL_DMG, MAX_LEVEL, towerRange, upgradeCost, type CardId } from '../config/cards';
 import { ATTACKER_INCOME, DEFENDER_INCOME, START_LIVES, WAVES_PER_HALF } from '../config/rules';
-import type { Match, Player } from '../sim/match';
+import type { Match, Player, Role } from '../sim/match';
+import type { Session } from '../net/session';
+import { normalizeCode } from '../net/net';
 import { creatureGlyph, towerGlyph } from './glyphs';
 import { ui } from './state';
 
@@ -41,10 +43,12 @@ const esc = (s: string) => s.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&
 export class Hud {
   private seen = -1;
   private autoTimer = 0;
+  private lastPhase = '';
 
-  constructor(private m: Match) {
+  constructor(private m: Match, private session: Session) {
     document.addEventListener('keydown', (e) => this.onKey(e));
     document.addEventListener('click', (e) => this.onClick(e));
+    document.addEventListener('submit', (e) => this.onSubmit(e as SubmitEvent));
     document.addEventListener('mouseover', (e) => this.onHover(e, true));
     document.addEventListener('mouseout', (e) => this.onHover(e, false));
   }
@@ -52,6 +56,7 @@ export class Hud {
   /** Called every animation frame by the scene. */
   frame() {
     const m = this.m;
+    this.session.frame();
     if (m.version !== this.seen) {
       this.seen = m.version;
       this.render();
@@ -74,11 +79,38 @@ export class Hud {
     // Bot-vs-bot watches itself.
     if (m.mode === 'botbot' && (m.phase === 'waveSummary' || m.phase === 'halfSummary')) {
       this.autoTimer += 1 / 60;
-      if (this.autoTimer > 2) { this.autoTimer = 0; m.continueFromSummary(); }
+      if (this.autoTimer > 2) { this.autoTimer = 0; m.voteContinue(0); }
     }
   }
 
+  /** Name as seen from this screen. Online, the two sides are You and Opponent. */
+  private nm(p: Player): string {
+    if (this.m.mode === 'online') return p.index === this.m.viewerIndex ? 'You' : 'Opponent';
+    return p.name;
+  }
+
+  /** The role this screen can plan for right now, if any. */
+  private planningRole(): Role | null {
+    const m = this.m;
+    const role = m.viewerRole();
+    return m.phase === 'plan' && role && m.viewerIsHuman() && m.canAct(role) ? role : null;
+  }
+
+  private votedHere(): boolean {
+    const m = this.m;
+    return m.mode === 'online' && m.viewerIndex !== null && m.votes[m.viewerIndex];
+  }
+
+  private continueButton(label: string): string {
+    if (this.votedHere()) return `<button class="btn-primary" disabled>Waiting for your opponent</button>`;
+    return `<button class="btn-primary" data-action="continue">${label} <kbd>Enter</kbd></button>`;
+  }
+
   private render() {
+    if (this.m.phase !== this.lastPhase) {
+      if (this.lastPhase === 'plan') { ui.selectedSpot = null; ui.previewCard = null; }
+      this.lastPhase = this.m.phase;
+    }
     this.renderTopbar();
     this.renderPanel();
     this.renderOverlay();
@@ -91,13 +123,15 @@ export class Hud {
     const bar = $('#topbar');
     if (m.phase === 'menu') { bar.innerHTML = '<span class="brand">Splitfront</span>'; return; }
     const def = m.owner('defender'), atk = m.owner('attacker');
-    const timer = m.phase === 'plan' && m.humanPlanning ? '<span class="chip timer" id="timer"></span>' : '';
+    const timer = m.phase === 'plan' ? '<span class="chip timer" id="timer"></span>' : '';
+    const online = m.mode === 'online' ? '<span class="chip">Online</span>' : '';
     bar.innerHTML = `
       <span class="brand">Splitfront</span>
       <span class="chip">Half ${m.half + 1} of 2</span>
       <span class="chip">Wave ${m.wave} of ${WAVES_PER_HALF}</span>
-      <span class="chip">Defending: <b>${esc(def.name)}</b></span>
-      <span class="chip">Attacking: <b>${esc(atk.name)}</b></span>
+      <span class="chip">Defending: <b>${esc(this.nm(def))}</b></span>
+      <span class="chip">Attacking: <b>${esc(this.nm(atk))}</b></span>
+      ${online}
       <span class="chip ${m.lives <= 5 ? 'warn' : ''}">Lives <b>${m.lives}</b> of ${START_LIVES}</span>
       <span class="spacer"></span>
       ${timer}`;
@@ -108,8 +142,12 @@ export class Hud {
   private renderPanel() {
     const m = this.m;
     const p = $('#panel');
-    if (m.phase === 'plan' && m.humanPlanning) {
-      p.innerHTML = m.planRole === 'defender' ? this.defenderPanel() : this.attackerPanel();
+    const planning = this.planningRole();
+    const role = m.viewerRole();
+    if (planning) {
+      p.innerHTML = planning === 'defender' ? this.defenderPanel() : this.attackerPanel();
+    } else if (m.phase === 'plan' && role && m.viewerIsHuman()) {
+      p.innerHTML = this.waitingPanel(role);
     } else if (m.phase === 'wave' || m.phase === 'waveSummary') {
       p.innerHTML = this.wavePanel();
     } else if (m.phase === 'menu') {
@@ -179,11 +217,22 @@ export class Hud {
     }
     return `
       <div class="panel-head">
-        <h2>${esc(m.owner('defender').name)}, build your defense</h2>
+        <h2>${esc(this.nm(m.owner('defender')))}, build your defense</h2>
         <div class="gold">Gold <b>${m.defGold}</b></div>
       </div>
       ${body}
-      <button class="btn-primary wide" data-action="done">Done <kbd>Enter</kbd></button>`;
+      <button class="btn-primary wide" data-action="done">${m.simultaneous ? 'Lock in' : 'Done'} <kbd>Enter</kbd></button>`;
+  }
+
+  private waitingPanel(role: Role): string {
+    const m = this.m;
+    const mine = m.queue.length
+      ? `<ol class="queue readonly">${m.queue.map((id) => `<li>${creatureGlyph(id)}<span class="q-name">${CARDS[id].creature.name}</span></li>`).join('')}</ol>`
+      : '<p class="empty">You are sending nothing this wave.</p>';
+    return `
+      <div class="panel-head"><h2>Locked in</h2></div>
+      <p class="hint">Waiting for ${m.mode === 'online' ? 'your opponent' : 'the other side'}. The wave starts when both of you are ready or the timer runs out.</p>
+      ${role === 'attacker' ? `<h3>Your wave</h3>${mine}` : ''}`;
   }
 
   private attackerPanel(): string {
@@ -199,14 +248,14 @@ export class Hud {
             </span></li>`).join('')}</ol>`;
     return `
       <div class="panel-head">
-        <h2>${esc(m.owner('attacker').name)}, plan your wave</h2>
+        <h2>${esc(this.nm(m.owner('attacker')))}, plan your wave</h2>
         <div class="gold">Gold <b>${m.atkGold}</b></div>
       </div>
       <h3>Wave order <span class="dim">(first in the list spawns first)</span></h3>
       ${queue}
       <p class="hint">The map shows towers as they stood when this round began. <b>?</b> means something was built there this round.</p>
       ${CARD_ORDER.map((id, i) => this.cardHtml(id, 'creature', 'add', m.canAddPack(id), i + 1)).join('')}
-      <button class="btn-primary wide" data-action="done">Send wave <kbd>Enter</kbd></button>`;
+      <button class="btn-primary wide" data-action="done">${m.simultaneous ? 'Lock in wave' : 'Send wave'} <kbd>Enter</kbd></button>`;
   }
 
   private wavePanel(): string {
@@ -243,8 +292,10 @@ export class Hud {
     const o = $('#overlay');
     let html = '';
     let solid = false;
-    switch (m.phase) {
-      case 'menu': html = this.menuHtml(); solid = true; break;
+    const lobby = this.session.lobby;
+    if (lobby.kind === 'left') { html = this.leftHtml(lobby.message); solid = true; }
+    else switch (m.phase) {
+      case 'menu': html = lobby.kind === 'none' ? this.menuHtml() : this.lobbyHtml(); solid = true; break;
       case 'handoff': html = this.handoffHtml(); solid = true; break;
       case 'waveSummary': html = this.waveSummaryHtml(); break;
       case 'halfSummary': html = this.halfSummaryHtml(); solid = true; break;
@@ -253,7 +304,7 @@ export class Hud {
     o.hidden = html === '';
     o.classList.toggle('solid', solid);
     o.innerHTML = html ? `<div class="dialog" role="dialog" aria-modal="true">${html}</div>` : '';
-    const focus = o.querySelector<HTMLButtonElement>('.btn-primary');
+    const focus = o.querySelector<HTMLElement>('.btn-primary:not(:disabled)');
     if (focus) focus.focus();
   }
 
@@ -262,26 +313,66 @@ export class Hud {
       <h1>Splitfront</h1>
       <p class="lede">Tower defense where a person designs the waves you have to survive.</p>
       <ul class="rules">
-        <li>Each round, the defender has 30 seconds to build and upgrade towers on fixed spots.</li>
-        <li>Then the attacker has 30 seconds to buy creature packs and put them in order, without seeing this round's new towers.</li>
+        <li>Each round, the defender builds and upgrades towers on fixed spots while the attacker buys creature packs and puts them in order. Both get 30 seconds.</li>
+        <li>The attacker sees towers as they stood when the round began, not what is being built right now.</li>
         <li>The wave runs. Kills pay the defender, creatures reaching the gate pay the attacker.</li>
         <li>After ${WAVES_PER_HALF} waves you swap roles. Whoever lost fewer lives while defending wins.</li>
       </ul>
+      <h3>Play online with a friend</h3>
       <div class="row">
-        <button class="btn-primary" data-action="start-hotseat">Two players, one screen</button>
+        <button class="btn-primary" data-action="host-online">Create a game</button>
+        <form class="join" data-form="join">
+          <label class="sr-only" for="join-code">Game code</label>
+          <input id="join-code" name="code" placeholder="Game code" maxlength="5" autocomplete="off" spellcheck="false" />
+          <button class="btn-plain" type="submit">Join</button>
+        </form>
+      </div>
+      <h3>On this computer</h3>
+      <div class="row">
         <button class="btn-plain" data-action="start-bot">Play against a bot</button>
+        <button class="btn-plain" data-action="start-hotseat">Two players, one screen</button>
       </div>`;
+  }
+
+  private lobbyHtml(): string {
+    const lobby = this.session.lobby;
+    if (lobby.kind === 'hosting') {
+      if (!lobby.code) return `<h2>Creating a game</h2><p class="dim">Connecting to the matchmaking server.</p>
+        <button class="btn-plain" data-action="cancel-online">Cancel</button>`;
+      const link = `${location.origin}${location.pathname}?join=${lobby.code}`;
+      return `
+        <p class="eyebrow">Waiting for your opponent</p>
+        <h1 class="code">${lobby.code}</h1>
+        <p class="lede">Send this link to your friend. The game starts as soon as they open it.</p>
+        <div class="linkbox"><input readonly value="${esc(link)}" aria-label="Invite link" /><button class="btn-primary" data-action="copy-link" data-link="${esc(link)}">Copy link</button></div>
+        <p class="dim small">Or they can enter the code on the start screen. Keep this tab open.</p>
+        <button class="btn-plain" data-action="cancel-online">Cancel</button>`;
+    }
+    if (lobby.kind === 'joining') {
+      return `<h2>Joining game ${esc(lobby.code)}</h2><p class="dim">Connecting to your friend.</p>
+        <button class="btn-plain" data-action="cancel-online">Cancel</button>`;
+    }
+    if (lobby.kind === 'error') {
+      return `<h2>Could not connect</h2><p class="lede">${esc(lobby.message)}</p>
+        <button class="btn-primary" data-action="cancel-online">Back</button>`;
+    }
+    return '';
+  }
+
+  private leftHtml(message: string): string {
+    return `<h2>Game over</h2><p class="lede">${esc(message)}</p>
+      <button class="btn-primary" data-action="cancel-online">Main menu</button>`;
   }
 
   private handoffHtml(): string {
     const m = this.m;
     const role = m.planRole;
-    const p = m.owner(role), other = m.owner(role === 'defender' ? 'attacker' : 'defender');
+    const p = this.nm(m.owner(role)), other = this.nm(m.owner(role === 'defender' ? 'attacker' : 'defender'));
     return `
       <p class="eyebrow">Wave ${m.wave} of ${WAVES_PER_HALF}, half ${m.half + 1}</p>
-      <h1>Pass to ${esc(p.name)}</h1>
-      <p class="lede">${esc(p.name)} ${role === 'defender' ? 'builds the defense' : 'plans the wave'} this round. ${esc(other.name)}, look away.</p>
-      <button class="btn-primary" data-action="handoff">I'm ${esc(p.name)}, start my 30 seconds <kbd>Enter</kbd></button>`;
+      <h1>Pass to ${esc(p)}</h1>
+      <p class="lede">${esc(p)} ${role === 'defender' ? 'builds the defense' : 'plans the wave'} this round. ${esc(other)}, look away.</p>
+      <button class="btn-primary" data-action="handoff">I'm ${esc(p)}, start my 30 seconds <kbd>Enter</kbd></button>`;
   }
 
   private waveSummaryHtml(): string {
@@ -294,41 +385,42 @@ export class Hud {
       <div class="statgrid">
         <div><span class="dim">Lives lost</span><b class="${s.livesLost ? 'bad' : ''}">${s.livesLost}</b></div>
         <div><span class="dim">Killed</span><b>${s.kills} of ${s.totalUnits}</b></div>
-        <div><span class="dim">${esc(m.owner('defender').name)} earned</span><b>${s.bounty}g</b></div>
-        <div><span class="dim">${esc(m.owner('attacker').name)} earned</span><b>${s.leakGold}g</b></div>
+        <div><span class="dim">${esc(this.nm(m.owner('defender')))} earned</span><b>${s.bounty}g</b></div>
+        <div><span class="dim">${esc(this.nm(m.owner('attacker')))} earned</span><b>${s.leakGold}g</b></div>
       </div>
       ${s.healed > 0 ? `<p class="dim small">Menders healed ${s.healed} hp.</p>` : ''}
       ${m.lives <= 0 ? `<p class="lede bad">The defense fell. This half is over.</p>` : ''}
       ${!last ? `<p class="dim small">Next round income: defender +${nextDef}g, attacker +${nextAtk}g.</p>` : ''}
-      <button class="btn-primary" data-action="continue">${last ? 'Finish the half' : 'Next round'} <kbd>Enter</kbd></button>`;
+      ${this.continueButton(last ? 'Finish the half' : 'Next round')}`;
   }
 
   private halfSummaryHtml(): string {
     const m = this.m;
     const def = m.owner('defender');
+    const d = this.nm(def), a = this.nm(m.owner('attacker'));
     const swap = m.half === 0
-      ? `<p class="lede">Now swap. ${esc(def.name)} attacks and ${esc(m.owner('attacker').name)} defends.</p>`
+      ? `<p class="lede">Now swap. ${esc(d)} ${d === 'You' ? 'attack' : 'attacks'} and ${esc(a)} ${a === 'You' ? 'defend' : 'defends'}.</p>`
       : '';
     return `
       <p class="eyebrow">Half ${m.half + 1} of 2</p>
-      <h1>${esc(def.name)} lost ${def.livesLost} ${def.livesLost === 1 ? 'life' : 'lives'}</h1>
+      <h1>${esc(d)} lost ${def.livesLost} ${def.livesLost === 1 ? 'life' : 'lives'}</h1>
       <p class="dim">Survived ${def.wavesSurvived} of ${WAVES_PER_HALF} waves.</p>
       ${swap}
-      <button class="btn-primary" data-action="continue">${m.half === 0 ? 'Start half 2' : 'See the result'} <kbd>Enter</kbd></button>`;
+      ${this.continueButton(m.half === 0 ? 'Start half 2' : 'See the result')}`;
   }
 
   private matchOverHtml(): string {
     const m = this.m;
     const w = m.winner();
-    const row = (p: Player) => `<tr><td>${esc(p.name)}</td><td>${p.livesLost}</td><td>${p.wavesSurvived} of ${WAVES_PER_HALF}</td></tr>`;
+    const row = (p: Player) => `<tr><td>${esc(this.nm(p))}</td><td>${p.livesLost}</td><td>${p.wavesSurvived} of ${WAVES_PER_HALF}</td></tr>`;
     return `
-      <h1>${w === null ? 'Draw' : `${esc(m.players[w].name)} ${m.players[w].name === 'You' ? 'win' : 'wins'}`}</h1>
+      <h1>${w === null ? 'Draw' : `${esc(this.nm(m.players[w]))} ${this.nm(m.players[w]) === 'You' ? 'win' : 'wins'}`}</h1>
       <table class="results">
         <thead><tr><th>Defender</th><th>Lives lost</th><th>Waves survived</th></tr></thead>
         <tbody>${row(m.players[0])}${row(m.players[1])}</tbody>
       </table>
       <div class="row">
-        <button class="btn-primary" data-action="again">Play again</button>
+        ${this.votedHere() ? '<button class="btn-primary" disabled>Waiting for your opponent</button>' : '<button class="btn-primary" data-action="continue">Play again</button>'}
         <button class="btn-plain" data-action="menu">Main menu</button>
       </div>`;
   }
@@ -350,47 +442,66 @@ export class Hud {
 
   private act(action: string, data: DOMStringMap) {
     const m = this.m;
+    const ses = this.session;
     const idx = Number(data.index);
+    const spot = ui.selectedSpot;
     switch (action) {
-      case 'start-hotseat': ui.selectedSpot = null; m.start('hotseat'); break;
-      case 'start-bot': ui.selectedSpot = null; m.start('bot'); break;
-      case 'again': ui.selectedSpot = null; m.start(m.mode); break;
-      case 'menu': m.backToMenu(); break;
-      case 'handoff': m.confirmHandoff(); break;
-      case 'continue': ui.selectedSpot = null; m.continueFromSummary(); break;
-      case 'done': ui.selectedSpot = null; ui.previewCard = null; m.endPlan(); break;
-      case 'build': if (ui.selectedSpot !== null) m.build(ui.selectedSpot, data.card as CardId); break;
-      case 'upgrade': if (ui.selectedSpot !== null) m.upgrade(ui.selectedSpot); break;
-      case 'sell': if (ui.selectedSpot !== null) m.sell(ui.selectedSpot); break;
-      case 'add': m.addPack(data.card as CardId); break;
-      case 'remove': m.removePack(idx); break;
-      case 'up': m.movePack(idx, -1); break;
-      case 'down': m.movePack(idx, 1); break;
-      case 'speed': m.setSpeed(Number(data.speed)); break;
+      case 'start-hotseat': ui.selectedSpot = null; ses.leave(); m.start('hotseat'); break;
+      case 'start-bot': ui.selectedSpot = null; ses.leave(); m.start('bot'); break;
+      case 'host-online': ses.hostOnline(); break;
+      case 'cancel-online': case 'menu': ses.leave(); break;
+      case 'copy-link': {
+        navigator.clipboard?.writeText(data.link ?? '').then(() => {
+          const b = document.querySelector<HTMLButtonElement>('[data-action="copy-link"]');
+          if (b) b.textContent = 'Copied';
+        }).catch(() => undefined);
+        break;
+      }
+      case 'handoff': ses.do({ a: 'handoff' }); break;
+      case 'continue': ses.do({ a: 'continue' }); break;
+      case 'done': ui.selectedSpot = null; ui.previewCard = null; ses.do({ a: 'ready' }); break;
+      case 'build': if (spot !== null) ses.do({ a: 'build', spot, card: data.card as CardId }); break;
+      case 'upgrade': if (spot !== null) ses.do({ a: 'upgrade', spot }); break;
+      case 'sell': if (spot !== null) ses.do({ a: 'sell', spot }); break;
+      case 'add': ses.do({ a: 'add', card: data.card as CardId }); break;
+      case 'remove': ses.do({ a: 'remove', index: idx }); break;
+      case 'up': ses.do({ a: 'move', index: idx, dir: -1 }); break;
+      case 'down': ses.do({ a: 'move', index: idx, dir: 1 }); break;
+      case 'speed': ses.do({ a: 'speed', speed: Number(data.speed) }); break;
     }
+  }
+
+  private onSubmit(e: SubmitEvent) {
+    const form = e.target as HTMLFormElement;
+    if (form.dataset.form !== 'join') return;
+    e.preventDefault();
+    const code = normalizeCode(String(new FormData(form).get('code') ?? ''));
+    if (code.length === 5) this.session.joinOnline(code);
+    else form.querySelector('input')?.focus();
   }
 
   private onKey(e: KeyboardEvent) {
     const m = this.m;
     if (e.target instanceof HTMLInputElement) return;
+    const role = this.planningRole();
     if (e.key === 'Enter') {
       // Let a focused button handle its own Enter.
       if (document.activeElement instanceof HTMLButtonElement && document.activeElement.closest('#panel, #overlay')) return;
-      if (m.phase === 'handoff') m.confirmHandoff();
-      else if (m.phase === 'plan' && m.humanPlanning) this.act('done', {});
-      else if (m.phase === 'waveSummary' || m.phase === 'halfSummary') this.act('continue', {});
+      if (m.phase === 'handoff') this.act('handoff', {});
+      else if (role) this.act('done', {});
+      else if ((m.phase === 'waveSummary' || m.phase === 'halfSummary') && !this.votedHere()) this.act('continue', {});
       e.preventDefault();
       return;
     }
-    if (!(m.phase === 'plan' && m.humanPlanning)) return;
+    if (!role) return;
     if (e.key === 'Escape') { ui.selectedSpot = null; m.touch(); return; }
     const n = Number(e.key);
     if (n >= 1 && n <= 6) {
       const id = CARD_ORDER[n - 1];
-      if (m.planRole === 'attacker') m.addPack(id);
-      else if (ui.selectedSpot !== null) m.build(ui.selectedSpot, id);
+      if (role === 'attacker') this.act('add', { card: id });
+      else if (ui.selectedSpot !== null) this.act('build', { card: id });
       return;
     }
-    if ((e.key === 'u' || e.key === 'U') && m.planRole === 'defender' && ui.selectedSpot !== null) m.upgrade(ui.selectedSpot);
+    if ((e.key === 'u' || e.key === 'U') && role === 'defender') this.act('upgrade', {});
   }
 }

@@ -33,7 +33,7 @@ export class GameScene extends Phaser.Scene {
   private fxList: LiveFx[] = [];
   private leakFlash = 0;
 
-  constructor(private match: Match, private hud: Hud) {
+  constructor(private match: Match, private hud: Hud, private advance: () => void) {
     super('game');
   }
 
@@ -64,7 +64,8 @@ export class GameScene extends Phaser.Scene {
   }
 
   private canSelect() {
-    return this.match.humanPlanning && this.match.planRole === 'defender';
+    const m = this.match;
+    return m.phase === 'plan' && m.viewerIsHuman() && m.viewerRole() === 'defender' && m.canAct('defender');
   }
 
   private spotAt(x: number, y: number): number | null {
@@ -112,7 +113,7 @@ export class GameScene extends Phaser.Scene {
 
   update(_time: number, delta: number) {
     const m = this.match;
-    m.tick(delta / 1000);
+    this.advance();
     if (m.world) {
       for (const fx of m.world.fx) {
         if (fx.kind === 'leak') this.leakFlash = 0.5;
@@ -129,8 +130,8 @@ export class GameScene extends Phaser.Scene {
     const g = this.dyn;
     g.clear();
     const hidden = m.phase === 'menu' || m.phase === 'handoff';
-    const attackerView = m.phase === 'plan' && m.planRole === 'attacker' && m.humanPlanning;
-    const defenderView = m.phase === 'plan' && m.planRole === 'defender' && m.humanPlanning;
+    const attackerView = m.phase === 'plan' && m.viewerIsHuman() && m.viewerRole() === 'attacker';
+    const defenderView = this.canSelect();
 
     this.livesText.setText(hidden ? '' : `Lives ${m.lives}`);
 

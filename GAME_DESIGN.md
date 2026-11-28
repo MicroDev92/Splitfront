@@ -9,7 +9,7 @@ All numbers live in `src/config/cards.ts` and `src/config/rules.ts`. Change them
 ## Core loop (one wave)
 
 1. **Defender plans (30 s, hidden).** Build, upgrade or sell towers on the 8 fixed spots.
-2. **Attacker plans (30 s, hidden).** Buy creature packs and put them in order.
+2. **Attacker plans (30 s, hidden, at the same time online).** Buy creature packs and put them in order.
    The attacker sees the towers as they stood when the round began. A spot built on this
    round shows `?`. Upgrades made this round are not shown.
 3. **Wave runs.** Nobody acts. Packs spawn in the queued order.
@@ -30,8 +30,12 @@ only helps the pack queued right before it.
 
 ## Modes in the prototype
 
-- **Hotseat:** two people, one screen. A "pass the device" screen hides each plan.
-- **Versus bot:** you are Player 1, a simple bot is Player 2.
+- **Online:** two browsers. Both sides plan in the same 30 seconds. Continuing from a
+  summary needs both players.
+- **Hotseat:** two people, one screen. Defender plans, then the attacker, with a "pass the
+  device" screen in between.
+- **Versus bot:** you are Player 1, the bot is Player 2. The bot locks in at the start of
+  each round and you get the full 30 seconds.
 - `?mode=botbot` in the URL watches two bots play (for tuning).
 
 ## The 6 cards

@@ -7,7 +7,8 @@ import {
 import { createWorld, step, type TowerState, type World } from './world';
 
 export type Role = 'defender' | 'attacker';
-export type Mode = 'hotseat' | 'bot' | 'botbot';
+/** hotseat: one screen, turns. bot: you vs bot. online: two browsers. botbot: watch bots. */
+export type Mode = 'hotseat' | 'bot' | 'online' | 'botbot';
 export type Phase = 'menu' | 'handoff' | 'plan' | 'wave' | 'waveSummary' | 'halfSummary' | 'matchOver';
 
 export interface Player {
@@ -51,31 +52,51 @@ export class Match {
   intel: (SpotIntel | null)[] = SPOTS.map(() => null);
   queue: CardId[] = [];
   lastPacks: CardId[] = [];
+  /** Hotseat only: whose turn it is to plan. */
   planRole: Role = 'defender';
   planTimer = 0;
+  /** Simultaneous modes: who has locked in their plan. */
+  ready: Record<Role, boolean> = { defender: false, attacker: false };
+  /** Online: who has clicked to continue from a summary. */
+  votes: [boolean, boolean] = [false, false];
   world: World | null = null;
+  waveSeed = 1;
   summary: WaveSummary | null = null;
   speed = 1;
+  /** Which player sits at this screen. null = hotseat (whoever's turn it is). */
+  viewerIndex: 0 | 1 | null = null;
+  /** True on an online guest: the host decides, this copy only displays. */
+  mirror = false;
   /** Bumped on every state change so the UI knows when to redraw. */
   version = 0;
+  /** Called after every state change (the online host uses it to push updates). */
+  onChange: (() => void) | null = null;
   private acc = 0;
   private seed = 1;
 
   constructor(private bot: Bot | null = null) {}
 
-  start(mode: Mode, seed = Date.now() % 100000) {
+  start(mode: Mode, seed = Date.now() % 100000, viewerIndex: 0 | 1 | null = mode === 'hotseat' ? null : 0) {
     this.mode = mode;
     this.seed = seed;
+    this.viewerIndex = viewerIndex;
+    this.mirror = false;
+    this.speed = 1;
     this.players = [
       makePlayer(0, mode === 'botbot'),
-      makePlayer(1, mode !== 'hotseat'),
+      makePlayer(1, mode === 'bot' || mode === 'botbot'),
     ];
     if (mode === 'bot') { this.players[0].name = 'You'; this.players[1].name = 'Bot'; }
     if (mode === 'botbot') { this.players[0].name = 'Bot 1'; this.players[1].name = 'Bot 2'; }
+    if (mode === 'online') { this.players[0].name = 'Host'; this.players[1].name = 'Guest'; }
     this.startHalf(0);
   }
 
   // ---- who is who -------------------------------------------------------
+
+  get simultaneous(): boolean {
+    return this.mode !== 'hotseat';
+  }
 
   owner(role: Role): Player {
     const defIdx = this.half === 0 ? 0 : 1;
@@ -86,9 +107,22 @@ export class Match {
     return this.owner('defender') === p ? 'defender' : 'attacker';
   }
 
-  /** True when the current plan phase belongs to a human sitting at the screen. */
-  get humanPlanning(): boolean {
-    return this.phase === 'plan' && !this.owner(this.planRole).isBot;
+  /** The role of whoever is looking at this screen right now, if any. */
+  viewerRole(): Role | null {
+    if (this.viewerIndex === null) return this.phase === 'plan' || this.phase === 'handoff' ? this.planRole : null;
+    return this.roleOf(this.players[this.viewerIndex]);
+  }
+
+  /** Is a person (not a bot) looking at this screen? */
+  viewerIsHuman(): boolean {
+    if (this.viewerIndex === null) return true;
+    return !this.players[this.viewerIndex].isBot;
+  }
+
+  /** Can this role still change its plan? */
+  canAct(role: Role): boolean {
+    if (this.phase !== 'plan') return false;
+    return this.simultaneous ? !this.ready[role] : this.planRole === role;
   }
 
   // ---- flow -------------------------------------------------------------
@@ -113,20 +147,30 @@ export class Match {
     this.queue = [];
     this.world = null;
     this.summary = null;
-    this.beginPlan('defender');
+    this.votes = [false, false];
+    if (this.simultaneous) this.beginSimultaneousPlan();
+    else this.beginTurn('defender');
   }
 
-  private beginPlan(role: Role) {
-    this.planRole = role;
-    const p = this.owner(role);
-    if (p.isBot && this.bot) {
-      this.phase = 'plan';
-      if (role === 'defender') this.bot.planDefense(this); else this.bot.planAttack(this);
-      this.endPlanInternal();
-      return;
+  /** Both sides plan in the same 30 seconds. Bots lock in straight away. */
+  private beginSimultaneousPlan() {
+    this.phase = 'plan';
+    this.planTimer = PLAN_SECONDS;
+    this.ready = { defender: false, attacker: false };
+    for (const role of ['defender', 'attacker'] as Role[]) {
+      if (this.owner(role).isBot && this.bot) {
+        if (role === 'defender') this.bot.planDefense(this); else this.bot.planAttack(this);
+        this.ready[role] = true;
+      }
     }
-    // In hotseat the device changes hands before every plan. With one human, it never does.
-    this.phase = this.mode === 'hotseat' ? 'handoff' : 'plan';
+    this.touch();
+    if (this.ready.defender && this.ready.attacker) this.startWave();
+  }
+
+  /** Hotseat: defender plans, then the device goes to the attacker. */
+  private beginTurn(role: Role) {
+    this.planRole = role;
+    this.phase = 'handoff';
     this.planTimer = PLAN_SECONDS;
     this.touch();
   }
@@ -138,20 +182,24 @@ export class Match {
     this.touch();
   }
 
-  endPlan() {
-    if (this.phase !== 'plan') return;
-    this.endPlanInternal();
-  }
-
-  private endPlanInternal() {
-    if (this.planRole === 'defender') this.beginPlan('attacker');
-    else this.startWave();
+  /** The given role is done planning. */
+  setReady(role: Role) {
+    if (this.phase !== 'plan' || this.mirror) return;
+    if (!this.simultaneous) {
+      if (this.planRole !== role) return;
+      if (role === 'defender') this.beginTurn('attacker'); else this.startWave();
+      return;
+    }
+    this.ready[role] = true;
+    this.touch();
+    if (this.ready.defender && this.ready.attacker) this.startWave();
   }
 
   private startWave() {
     const towers = this.towers.filter((t): t is TowerState => t !== null);
     this.lastPacks = [...this.queue];
-    this.world = createWorld(towers, this.queue, this.seed * 31 + this.half * 7 + this.wave);
+    this.waveSeed = this.seed * 31 + this.half * 7 + this.wave;
+    this.world = createWorld(towers, this.queue, this.waveSeed);
     this.acc = 0;
     this.phase = 'wave';
     this.touch();
@@ -175,8 +223,22 @@ export class Match {
       packs: this.lastPacks,
     };
     if (this.lives > 0) this.owner('defender').wavesSurvived++;
+    this.votes = [false, false];
     this.phase = 'waveSummary';
     this.touch();
+  }
+
+  /** A player clicked continue. Online, both have to. */
+  voteContinue(index: 0 | 1) {
+    if (this.mirror) return;
+    if (this.mode === 'online') {
+      this.votes[index] = true;
+      this.touch();
+      if (!(this.votes[0] && this.votes[1])) return;
+    }
+    this.votes = [false, false];
+    if (this.phase === 'matchOver') this.start(this.mode, Date.now() % 100000, this.viewerIndex);
+    else this.continueFromSummary();
   }
 
   continueFromSummary() {
@@ -191,6 +253,7 @@ export class Match {
 
   private endHalf() {
     this.owner('defender').livesLost = START_LIVES - Math.max(0, this.lives);
+    this.votes = [false, false];
     this.phase = 'halfSummary';
     this.touch();
   }
@@ -205,13 +268,20 @@ export class Match {
 
   /** Advance timers and the wave. dt in seconds. */
   tick(dt: number) {
-    if (this.phase === 'plan' && this.humanPlanning) {
-      this.planTimer -= dt;
-      if (this.planTimer <= 0) { this.planTimer = 0; this.endPlan(); }
+    if (this.phase === 'plan') {
+      const someoneHuman = this.simultaneous
+        ? (['defender', 'attacker'] as Role[]).some((r) => !this.ready[r] && !this.owner(r).isBot)
+        : !this.owner(this.planRole).isBot;
+      if (!someoneHuman) return;
+      this.planTimer = Math.max(0, this.planTimer - dt);
+      if (this.planTimer <= 0 && !this.mirror) {
+        if (this.simultaneous) this.startWave();
+        else this.setReady(this.planRole);
+      }
     } else if (this.phase === 'wave' && this.world) {
       const STEP = 1 / 60;
-      this.acc += Math.min(dt, 0.25) * this.speed;
-      while (this.acc >= STEP && this.phase === 'wave') {
+      this.acc += Math.min(dt, 2) * this.speed; // up to 2 s of catch-up when the tab was in the background
+      while (this.acc >= STEP && this.phase === 'wave' && !this.world.done) {
         this.acc -= STEP;
         this.stepWorld(STEP);
       }
@@ -220,7 +290,7 @@ export class Match {
 
   /** Run the current wave to completion instantly (tests, bot-vs-bot tuning). */
   fastForwardWave() {
-    while (this.phase === 'wave') this.stepWorld(1 / 60);
+    while (this.phase === 'wave' && this.world && !this.world.done) this.stepWorld(1 / 60);
   }
 
   private stepWorld(dt: number) {
@@ -228,16 +298,17 @@ export class Match {
     const before = w.leakedLives;
     step(w, dt);
     const lost = w.leakedLives - before;
-    if (lost > 0) { this.lives -= lost; this.touch(); }
-    if (this.lives <= 0) { this.lives = 0; this.finishWave(); return; }
+    // An online guest only draws the wave: lives and the result come from the host.
+    if (this.mirror) return;
+    if (lost > 0) { this.lives = Math.max(0, this.lives - lost); this.touch(); }
+    if (this.lives <= 0) { w.done = true; this.finishWave(); return; }
     if (w.done) this.finishWave();
   }
 
   // ---- defender actions -------------------------------------------------
 
   canBuild(spot: number, id: CardId): boolean {
-    return this.phase === 'plan' && this.planRole === 'defender' && !this.towers[spot]
-      && this.defGold >= CARDS[id].tower.cost;
+    return this.canAct('defender') && !this.towers[spot] && this.defGold >= CARDS[id].tower.cost;
   }
 
   build(spot: number, id: CardId): boolean {
@@ -251,7 +322,7 @@ export class Match {
 
   canUpgrade(spot: number): boolean {
     const t = this.towers[spot];
-    if (!t || this.phase !== 'plan' || this.planRole !== 'defender' || t.level >= MAX_LEVEL) return false;
+    if (!t || !this.canAct('defender') || t.level >= MAX_LEVEL) return false;
     const cost = upgradeCost(t.cardId, t.level);
     return cost !== null && this.defGold >= cost;
   }
@@ -273,7 +344,7 @@ export class Match {
   }
 
   sell(spot: number): boolean {
-    if (this.phase !== 'plan' || this.planRole !== 'defender' || !this.towers[spot]) return false;
+    if (!this.canAct('defender') || !this.towers[spot]) return false;
     this.defGold += this.sellValue(spot);
     this.towers[spot] = null;
     this.touch();
@@ -283,7 +354,7 @@ export class Match {
   // ---- attacker actions -------------------------------------------------
 
   canAddPack(id: CardId): boolean {
-    return this.phase === 'plan' && this.planRole === 'attacker' && this.atkGold >= CARDS[id].creature.cost;
+    return this.canAct('attacker') && this.atkGold >= CARDS[id].creature.cost;
   }
 
   addPack(id: CardId): boolean {
@@ -295,24 +366,28 @@ export class Match {
   }
 
   removePack(index: number) {
-    if (this.phase !== 'plan' || this.planRole !== 'attacker') return;
+    if (!this.canAct('attacker')) return;
     const [id] = this.queue.splice(index, 1);
     if (id) { this.atkGold += CARDS[id].creature.cost; this.touch(); }
   }
 
   movePack(index: number, dir: -1 | 1) {
-    if (this.phase !== 'plan' || this.planRole !== 'attacker') return;
+    if (!this.canAct('attacker')) return;
     const j = index + dir;
     if (j < 0 || j >= this.queue.length) return;
     [this.queue[index], this.queue[j]] = [this.queue[j], this.queue[index]];
     this.touch();
   }
 
-  setSpeed(s: number) { this.speed = s; this.touch(); }
+  setSpeed(s: number) {
+    if (![1, 2, 3].includes(s)) return;
+    this.speed = s;
+    this.touch();
+  }
 
-  backToMenu() { this.phase = 'menu'; this.world = null; this.touch(); }
+  backToMenu() { this.phase = 'menu'; this.world = null; this.mirror = false; this.touch(); }
 
-  touch() { this.version++; }
+  touch() { this.version++; this.onChange?.(); }
 }
 
 function makePlayer(index: 0 | 1, isBot: boolean): Player {

@@ -150,6 +150,18 @@ button:focus-visible, .card:focus-visible { outline: 2px solid var(--accent); ou
 .results th, .results td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
 .results th { font-weight: 600; color: var(--text-dim); font-size: 12px; }
 
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.join { display: flex; gap: 6px; }
+input {
+  font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 8px 10px;
+}
+input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#join-code { width: 120px; text-transform: uppercase; letter-spacing: .12em; }
+.code { font-size: 44px; letter-spacing: .18em; font-variant-numeric: tabular-nums; }
+.linkbox { display: flex; gap: 6px; width: 100%; }
+.linkbox input { flex: 1; min-width: 0; color: var(--text-dim); }
+
 @media (max-width: 900px) {
   #app { height: auto; min-height: 100vh; }
   #main { flex-direction: column; }
