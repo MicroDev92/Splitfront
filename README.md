@@ -1,5 +1,7 @@
 # Splitfront
 
+Play it at https://splitfront-tau.vercel.app (every push to `main` deploys there).
+
 Prototype of a PvP tower defense with split tower/creature cards. Design notes are in
 [GAME_DESIGN.md](GAME_DESIGN.md).
 
